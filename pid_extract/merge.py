@@ -1,0 +1,173 @@
+"""Stage 2: merge duplicate sightings from overlapping tiles, then snap instrument
+boxes onto the exact vector symbol when the PDF has one."""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+
+from .extract import Detection, TableDetection
+from .geometry import Box, center, contains_point, dist, expand, iou, union
+from .vector import Shape
+
+
+def norm_tag(tag: str | None) -> str | None:
+    if not tag:
+        return None
+    t = tag.upper().replace("″", '"').replace("”", '"').replace("“", '"')
+    t = re.sub(r"\s*-\s*", "-", t)
+    t = re.sub(r"\s+", "", t)
+    return t or None
+
+
+def instrument_tag(d: Detection) -> str | None:
+    L, N = d.fields.get("letters"), d.fields.get("number")
+    if L and N:
+        return norm_tag(f"{L}-{N}")
+    return norm_tag(d.tag)
+
+
+def key_tag(d: Detection) -> str | None:
+    return instrument_tag(d) if d.kind == "instrument" else norm_tag(d.tag)
+
+
+@dataclass
+class Item:
+    id: str
+    kind: str
+    tag: str | None
+    page: int
+    box: Box
+    confidence: float
+    fields: dict
+    sources: list[str]
+    located_by: str = "model"
+    flags: list[str] = field(default_factory=list)
+
+
+def _same(a: Detection, b: Detection) -> bool:
+    if a.kind != b.kind or a.page != b.page:
+        return False
+    ta, tb = key_tag(a), key_tag(b)
+    if ta and tb and ta != tb:
+        return False
+    if (ta is None) != (tb is None):
+        # one tile read the tag, the other did not: same item only if boxes clearly overlap
+        return iou(a.box, b.box) > 0.4
+    size = max(a.box[2] - a.box[0], a.box[3] - a.box[1], b.box[2] - b.box[0], b.box[3] - b.box[1])
+    if ta:  # same tag: same sighting if near each other (labels repeat across the sheet)
+        return iou(a.box, b.box) > 0.2 or dist(a.box, b.box) < 0.75 * size
+    if a.fields.get("valve_type") != b.fields.get("valve_type"):
+        return iou(a.box, b.box) > 0.5
+    return iou(a.box, b.box) > 0.3 or dist(a.box, b.box) < 0.4 * size
+
+
+def _rank(d: Detection) -> tuple:
+    return (d.fully_visible, d.confidence, key_tag(d) is not None)
+
+
+def merge_detections(dets: list[Detection]) -> list[Item]:
+    parent = list(range(len(dets)))
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    for i in range(len(dets)):
+        for j in range(i + 1, len(dets)):
+            if dets[i].tile != dets[j].tile and _same(dets[i], dets[j]):
+                parent[find(i)] = find(j)
+
+    groups: dict[int, list[Detection]] = {}
+    for i, d in enumerate(dets):
+        groups.setdefault(find(i), []).append(d)
+
+    items: list[Item] = []
+    for group in groups.values():
+        best = max(group, key=_rank)
+        fields = dict(best.fields)
+        for d in group:  # fill gaps from other sightings
+            for k, v in d.fields.items():
+                if v and not fields.get(k):
+                    fields[k] = v
+        tags = {key_tag(d) for d in group if key_tag(d)}
+        item = Item(id="", kind=best.kind, tag=key_tag(best) or (best.tag and norm_tag(best.tag)),
+                    page=best.page, box=best.box, confidence=best.confidence, fields=fields,
+                    sources=sorted({d.tile for d in group}))
+        if len(tags) > 1:
+            item.flags.append("tiles disagree: " + " / ".join(sorted(tags)))
+            item.confidence = min(item.confidence, 0.4)
+        if not best.fully_visible:
+            item.flags.append("only seen cut by a tile edge")
+        items.append(item)
+
+    items.sort(key=lambda it: (it.page, it.kind, round(it.box[1] / 20), it.box[0]))
+    counters: dict[str, int] = {}
+    for it in items:
+        prefix = {"instrument": "INS", "valve": "VLV", "line": "LIN", "equipment": "EQP",
+                  "nozzle": "NOZ", "off_page": "OPC"}.get(it.kind, "OTH")
+        counters[prefix] = counters.get(prefix, 0) + 1
+        it.id = f"{prefix}-{counters[prefix]:04d}"
+    return items
+
+
+def snap_instruments(items: list[Item], shapes: list[Shape]) -> None:
+    """Replace each instrument's model box with the vector bubble it sits on."""
+    if not shapes:
+        return
+    taken: set[int] = set()
+    for it in items:
+        if it.kind != "instrument":
+            continue
+        w = max(it.box[2] - it.box[0], it.box[3] - it.box[1], 1.0)
+        zone = expand(it.box, 1.8)
+        best, best_d = None, None
+        for idx, s in enumerate(shapes):
+            if idx in taken or s.kind != "circle" and "square" not in (it.fields.get("symbol") or "").lower():
+                continue
+            cx, cy = center(s.box)
+            if not contains_point(zone, cx, cy) or not (0.4 * w <= s.size <= 2.5 * w):
+                continue
+            d = dist(s.box, it.box)
+            if best_d is None or d < best_d:
+                best, best_d = idx, d
+        if best is None:
+            continue
+        taken.add(best)
+        box = shapes[best].box
+        it.fields["bubble_size"] = round(shapes[best].size, 2)
+        # circle in square: use the square so the highlight matches what the engineer sees
+        for s in shapes:
+            if s.kind == "square" and contains_point(s.box, *center(box)) and 0.9 <= s.size / shapes[best].size <= 1.3:
+                box = union(box, s.box)
+                break
+        it.box, it.located_by = box, "vector"
+
+
+@dataclass
+class Table:
+    page: int
+    box: Box
+    title: str | None
+    columns: list[str]
+    rows: list[list[str]]
+    sources: list[str]
+
+
+def merge_tables(tables: list[TableDetection]) -> list[Table]:
+    out: list[Table] = []
+    for t in sorted(tables, key=lambda t: (not t.fully_visible, -len(t.rows))):
+        match = next((o for o in out if o.page == t.page and
+                      (iou(o.box, t.box) > 0.1 or (t.title and o.title == t.title))), None)
+        if match is None:
+            out.append(Table(t.page, t.box, t.title, t.columns, [list(r) for r in t.rows], [t.tile]))
+            continue
+        seen = {tuple(r) for r in match.rows}
+        for r in t.rows:
+            if tuple(r) not in seen and not any(tuple(r)[:1] == x[:1] and len(r) <= len(x) for x in seen):
+                match.rows.append(list(r))
+                seen.add(tuple(r))
+        match.box = union(match.box, t.box)
+        match.sources.append(t.tile)
+    return out
