@@ -4,6 +4,8 @@
   python -m pid_extract tiles drawing.pdf             # save tiles as PNGs to look at
   python -m pid_extract run drawing.pdf --tiles p1_r0_c0,p1_r1_c1   # try a couple of tiles first
   python -m pid_extract run drawing.pdf               # full run -> runs/<name>/run.json + lists.xlsx
+  python -m pid_extract demo drawing.pdf              # same, with invented tags: no key, no cost
+  python -m pid_extract serve                         # the web app
   python -m pid_extract spend                         # total spend so far from the ledger
 """
 from __future__ import annotations
@@ -23,12 +25,16 @@ from .pipeline import estimate, run
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="pid_extract")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name in ("estimate", "tiles", "run"):
+    for name in ("estimate", "tiles", "run", "demo"):
         s = sub.add_parser(name)
         s.add_argument("pdf")
         s.add_argument("--pages", help="comma-separated page numbers, 1-based")
         s.add_argument("--dpi", type=int)
         s.add_argument("--model")
+    sub.choices["demo"].add_argument("--out", help="output folder (default runs/<pdf name>-demo)")
+    v = sub.add_parser("serve")
+    v.add_argument("--port", type=int, default=8000)
+    v.add_argument("--no-browser", action="store_true")
     r = sub.choices["run"]
     r.add_argument("--out", help="output folder (default runs/<pdf name>)")
     r.add_argument("--tiles", help="only these tile ids, e.g. p1_r0_c0,p1_r2_c3")
@@ -61,6 +67,12 @@ def main(argv=None):
             for t in render.make_tiles(doc, p, s.dpi, s.tile_px, s.overlap_px):
                 t.image.save(out / f"{t.id}.png")
                 print(t.id, t.image.size, [round(v) for v in t.box_pt])
+    elif a.cmd == "serve":
+        from .server import serve
+        serve(a.port, not a.no_browser)
+    elif a.cmd == "demo":
+        from .demo import DemoLLM
+        run(a.pdf, Path(a.out or f"runs/{Path(a.pdf).stem}-demo"), DemoLLM(a.pdf, s, pages), s, pages)
     elif a.cmd == "run":
         out = Path(a.out or f"runs/{Path(a.pdf).stem}")
         tiles = set(a.tiles.split(",")) if a.tiles else None

@@ -4,15 +4,58 @@ Turns a P&ID (piping and instrumentation diagram) PDF into engineering lists (in
 valves, lines, equipment, nozzles, tie-ins). Every row records where on the drawing it came from,
 so an engineer can check it in seconds.
 
-> Status: extractor pipeline (this commit). Review interface comes next.
+## Start
 
-## Quick start
+Windows (PowerShell):
+
+```powershell
+.\run.bat
+```
+
+Mac or Linux:
 
 ```bash
-python -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
-cp .env.example .env        # then put your key and gateway address in .env (never commit it)
+sh run.sh
+```
 
+This needs Python 3.10 or newer. The first start sets everything up, then the app opens in your
+browser at http://127.0.0.1:8000. Put your key and gateway address in `.env` (created for you, never
+commit it); the app picks them up without a restart. If `ANTHROPIC_BASE_URL` is already set in the
+terminal, it wins over `.env`.
+
+No key yet? Upload a drawing and choose **Try with made-up data**: the whole app works, with invented
+tags, for free. Those runs are labelled as demo data on screen and in the Excel file.
+
+## Reviewing
+
+1. Drop a P&ID on the first screen. You see the cost before anything is sent.
+2. Click a row to jump to it on the drawing, or click a highlight to find its row. A close-up of the
+   symbol sits beside the row's details.
+3. Accept (`A`), reject (`R`) or edit (`E`, or double-click a cell). `U` undoes. `N` adds a row the
+   model missed: draw a box around it. `?` lists all keys.
+4. **Checks** lists possible mistakes on the drawing. It is worked out again after every correction.
+5. **Export to Excel** includes the status, what the model read before your edits, and where each row is on
+   the sheet. Rejected rows go to a sheet of their own.
+
+Reviews are saved at once to `review.json` beside the untouched model output (`run.json`).
+
+## The assistant
+
+**Assistant** in the review screen opens a chat about the drawing. Ask a question, or press **Check this drawing
+for mistakes**. It gets your corrected lists, the rule checks and a picture of the sheet, and zooms in on the
+drawing before it answers (`pid_extract/chat.py`).
+
+- It never changes a row. Corrections arrive as suggestions with an Apply button, possible drawing problems with
+  an Add to checks button. It can only suggest changing a row after viewing that spot close up.
+- Row links in answers are checked against the run, so a made-up row id is never shown as a link.
+- Nothing is sent until you press Send or the check button. Each answer shows its cost. One question stops at about
+  $0.25, and all questions about one drawing at about `PID_MAX_CHAT_USD` (default $0.50).
+- The conversation is kept in `chat.json` beside the run. On demo runs the replies are canned and free.
+
+## Command line
+
+```bash
+python -m pid_extract demo samples/hp_separator_20VA301.pdf       # invented tags, free
 python -m pid_extract estimate samples/hp_separator_20VA301.pdf   # tiles + cost estimate, free
 python -m pid_extract run samples/hp_separator_20VA301.pdf --tiles p1_r1_c2,p1_r2_c3   # try 2 tiles
 python -m pid_extract run samples/hp_separator_20VA301.pdf        # full run
@@ -31,7 +74,7 @@ PDF ─┬─ render page ─ overlapping tiles ─ Claude reads each tile ─�
                                                         ▼          ▼
                      merge duplicates from tile overlaps, snap instruments onto exact bubbles
                                                         │
-                     close-up pass: re-read low-confidence tags and bubble-shaped symbols nobody read
+                     close-up pass: re-read low-confidence tags, and bubble- or valve-sized symbols nobody read
                                                         │
                      build lists (ISA-5.1 letter decoding, line-number parsing) ─ rule checks ─ JSON + Excel
 ```
@@ -60,12 +103,19 @@ hard-coded.
 - `.cache/cost_ledger.jsonl` records every call; `python -m pid_extract spend` totals it.
 - A full first pass on the sample sheet is about 20 tiles, roughly $0.90 with Sonnet 5.5.
 
+## The app
+
+`pid_extract/server.py` (FastAPI) serves a plain HTML/JS front end from `pid_extract/static`; there is no
+build step and nothing is loaded from the internet. It listens on this computer only, never sends the
+key to the browser, and refuses requests from other web pages.
+
 ## Tests
 
 ```bash
 pytest -q
 ```
 
+`tests/test_app.py` covers the app: uploads, saved reviews, undo, export, unsafe paths, a refused key.
 `tests/test_pipeline_fake.py` runs the whole pipeline on the sample with a fake model (no API
 calls) and checks that locations survive tiling, merging and snapping.
 
