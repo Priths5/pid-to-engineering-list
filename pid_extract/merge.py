@@ -6,7 +6,7 @@ import re
 from dataclasses import dataclass, field
 
 from .extract import Detection, TableDetection
-from .geometry import Box, center, contains_point, dist, expand, iou, union
+from .geometry import Box, center, contains_point, dist, expand, intersection, iou, union
 from .vector import Shape
 
 
@@ -44,12 +44,36 @@ class Item:
     flags: list[str] = field(default_factory=list)
 
 
+def join_cut_text(a: str, b: str, min_overlap: int = 6) -> str | None:
+    """Rebuild a label from two readings of it, where a tile edge cut one or both.
+    Returns None when they do not fit together."""
+    if len(min(a, b, key=len)) >= min_overlap and (a in b or b in a):
+        return max(a, b, key=len)
+    for x, y in ((a, b), (b, a)):
+        for n in range(min(len(x), len(y)) - 1, min_overlap - 1, -1):
+            if x[-n:] == y[:n]:
+                return x + y[n:]
+    return None
+
+
+def _cut_label(a: Detection, b: Detection) -> bool:
+    """Same text label, seen in two tiles, with at least one of them cutting it."""
+    if a.kind not in ("line", "off_page") or (a.fully_visible and b.fully_visible):
+        return False
+    ta, tb = key_tag(a), key_tag(b)
+    if not (ta and tb and intersection(a.box, b.box) > 0):
+        return False
+    joined = join_cut_text(ta, tb)
+    whole = [t for t, d in ((ta, a), (tb, b)) if d.fully_visible]
+    return joined is not None and (not whole or joined == whole[0])
+
+
 def _same(a: Detection, b: Detection) -> bool:
     if a.kind != b.kind or a.page != b.page:
         return False
     ta, tb = key_tag(a), key_tag(b)
     if ta and tb and ta != tb:
-        return False
+        return _cut_label(a, b)
     if (ta is None) != (tb is None):
         # one tile read the tag, the other did not: same item only if boxes clearly overlap
         return iou(a.box, b.box) > 0.4
@@ -92,13 +116,26 @@ def merge_detections(dets: list[Detection]) -> list[Item]:
                 if v and not fields.get(k):
                     fields[k] = v
         tags = {key_tag(d) for d in group if key_tag(d)}
-        item = Item(id="", kind=best.kind, tag=key_tag(best) or (best.tag and norm_tag(best.tag)),
-                    page=best.page, box=best.box, confidence=best.confidence, fields=fields,
+        tag, box, rebuilt = key_tag(best) or (best.tag and norm_tag(best.tag)), best.box, False
+        if len(tags) > 1 and best.kind in ("line", "off_page"):
+            text = tag
+            for d in group:
+                text = text and key_tag(d) and join_cut_text(text, key_tag(d))
+            if text:
+                rebuilt = text != tag
+                tag, tags = text, {text}
+                if rebuilt:
+                    for d in group:
+                        box = union(box, d.box)
+        item = Item(id="", kind=best.kind, tag=tag,
+                    page=best.page, box=box, confidence=best.confidence, fields=fields,
                     sources=sorted({d.tile for d in group}))
         if len(tags) > 1:
             item.flags.append("tiles disagree: " + " / ".join(sorted(tags)))
             item.confidence = min(item.confidence, 0.4)
-        if not best.fully_visible:
+        if rebuilt:
+            item.flags.append("label joined from two tiles")
+        elif not best.fully_visible:
             item.flags.append("only seen cut by a tile edge")
         items.append(item)
 

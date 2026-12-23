@@ -175,12 +175,27 @@ def nozzle_list(items: list[Item], tables: list[Table]) -> list[dict]:
                          "size": r[1] if len(r) > 1 else None, "service": " ".join(r[2:]) if len(r) > 2 else None,
                          "occurrences": [{"item_id": "table", "page": t.page, "box": [round(v, 2) for v in t.box],
                                           "located_by": "model", "sources": t.sources}]})
-    on_drawing = {it.tag: it for it in items if it.kind == "nozzle" and it.tag}
+    def mark(tag: str) -> str:  # K3A/B/C, K3A and N8A-E all belong to one schedule entry
+        return re.sub(r"\s+", "", tag.upper()).split("/")[0].rstrip("ABCDE-") or tag
+
+    on_drawing: dict[str, list[Item]] = defaultdict(list)
+    for it in items:
+        if it.kind == "nozzle" and it.tag:
+            on_drawing[it.tag].append(it)
+    scheduled = {mark(row["nozzle"]) for row in rows}
     for row in rows:
-        marks = [it for tag, it in on_drawing.items() if tag.split("/")[0].rstrip("ABCDE-") == row["nozzle"].split("/")[0].rstrip("ABCDE-")]
+        marks = [it for tag, its in on_drawing.items() if mark(tag) == mark(row["nozzle"]) for it in its]
         row["occurrences"].extend(_occ(it) for it in marks)
         if on_drawing and not marks:
             row["flags"].append("nozzle not found on the drawing")
+    for tag, its in sorted(on_drawing.items()):  # drawn, but in no schedule (or there is no schedule)
+        if mark(tag) in scheduled:
+            continue
+        row = _base(f"NOZ-{len(rows) + 1:03d}", its)
+        row.update({"equipment": None, "nozzle": tag, "size": _f(its, "size"), "service": _f(its, "text_nearby")})
+        if scheduled:
+            row["flags"].append("not in the nozzle schedule")
+        rows.append(row)
     return rows
 
 

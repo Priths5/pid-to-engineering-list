@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import shutil
 import time
 from dataclasses import asdict
 from pathlib import Path
@@ -13,7 +14,7 @@ from .config import Settings, price_for
 from .extract import read_tiles
 from .llm import LLM
 from .merge import merge_detections, merge_tables, snap_instruments
-from .repair import find_suspects, run_repairs
+from .repair import find_suspects, find_valve_suspects, run_repairs
 from .lists import build_lists
 from .vector import read_vectors
 
@@ -43,6 +44,8 @@ def run(pdf_path: str, out_dir: Path, llm: LLM, settings: Settings, pages: list[
     out_dir.mkdir(parents=True, exist_ok=True)
 
     all_dets, all_tables, tile_log, shapes_by_page, page_info = [], [], [], {}, []
+    n_all = 0
+    read_areas = {}  # page -> parts of it that were read
     for p in pages:
         vec = read_vectors(pdf_path, p)
         shapes_by_page[p] = vec.shapes
@@ -53,20 +56,27 @@ def run(pdf_path: str, out_dir: Path, llm: LLM, settings: Settings, pages: list[
         page_info.append({"page": p, "width_pt": w, "height_pt": h, "image": img_name, "image_dpi": settings.dpi,
                           "vector": vec.is_vector, "vector_shapes": len(vec.shapes), "text_chars": vec.n_text_chars})
         tiles = render.make_tiles(doc, p, settings.dpi, settings.tile_px, settings.overlap_px)
+        grid = (tiles[-1].row + 1, tiles[-1].col + 1)
+        n_all += len(tiles)
         if tile_filter:
             tiles = [t for t in tiles if t.id in tile_filter]
+        read_areas[p] = [t.box_pt for t in tiles]
         progress(f"page {p + 1}: {len(tiles)} tiles, {len(vec.shapes)} vector shapes")
 
         def on_tile(tid, res):
             msg = res.error or f"{len(res.detections)} items, {len(res.tables)} tables"
             progress(f"  {tid}: {msg}  (spent ${llm.spend.usd:.3f})")
 
-        results = read_tiles(llm, settings.model, tiles, settings.workers, on_tile)
+        results = read_tiles(llm, settings.model, tiles, settings.workers, on_tile, grid)
         for r in results:
             all_dets.extend(r.detections)
             all_tables.extend(r.tables)
             tile_log.append({"tile": r.tile, "items": len(r.detections), "tables": len(r.tables),
                              "notes": r.notes, "error": r.error})
+
+    failed = [t for t in tile_log if t["error"]]
+    if tile_log and len(failed) == len(tile_log):
+        raise RuntimeError(f"No tile could be read. {failed[0]['error']}")
 
     items = merge_detections(all_dets)
     for p in pages:
@@ -74,15 +84,16 @@ def run(pdf_path: str, out_dir: Path, llm: LLM, settings: Settings, pages: list[
     progress(f"merged {len(all_dets)} sightings into {len(items)} items")
 
     if repair:
-        suspects = find_suspects(items, shapes_by_page)
+        suspects = (find_suspects(items, shapes_by_page, read_areas)
+                    + find_valve_suspects(items, shapes_by_page, read_areas))
         progress(f"close-up pass: {len(suspects)} spots to re-read (limit {settings.max_repairs})")
         if suspects:
             new = run_repairs(llm, settings.repair_model, pdf_path, items, suspects, settings.repair_dpi,
                               settings.max_repairs, settings.workers)
             for k, it in enumerate(new, 1):
-                it.id = f"INS-R{k:03d}"
+                it.id = f"{'VLV' if it.kind == 'valve' else 'INS'}-R{k:03d}"
             items.extend(new)
-            progress(f"close-up pass added {len(new)} missed instruments")
+            progress(f"close-up pass added {len(new)} missed items")
 
     tables = merge_tables(all_tables)
     lists = build_lists(items, tables)
@@ -91,15 +102,19 @@ def run(pdf_path: str, out_dir: Path, llm: LLM, settings: Settings, pages: list[
     result = {
         "meta": {"source": Path(pdf_path).name, "sha": digest, "created": time.strftime("%Y-%m-%d %H:%M"),
                  "model": settings.model, "repair_model": settings.repair_model, "dpi": settings.dpi,
-                 "seconds": round(time.time() - t0, 1), "spend": llm.spend.as_dict(), "tiles": tile_log},
+                 "seconds": round(time.time() - t0, 1), "spend": llm.spend.as_dict(), "tiles": tile_log,
+                 "partial": n_all > len(tile_log),
+                 "read_areas": [{"page": p, "box": [round(v, 1) for v in b]} for p, bs in read_areas.items() for b in bs],
+                 "demo": bool(getattr(llm, "demo", False))},
         "pages": page_info,
         "lists": lists,
         "findings": findings,
         "tables": [asdict(t) for t in tables],
         "items": [asdict(i) for i in items],
     }
+    shutil.copyfile(pdf_path, out_dir / "source.pdf")  # the review screen renders from it
     export.save_run(out_dir, result)
-    export.to_excel(result, out_dir / "lists.xlsx", include_rejected=True)
+    export.to_excel(result, out_dir / "lists.xlsx")
     progress(f"done in {result['meta']['seconds']}s, spent ${llm.spend.usd:.2f} "
              f"({llm.spend.calls} calls, {llm.spend.cached} from cache) -> {out_dir}")
     return result

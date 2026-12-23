@@ -72,7 +72,13 @@ def describe(letters: str | None) -> str | None:
     return text[0].upper() + text[1:]
 
 
+# Devices whose first letter does not name something being measured (S in SDV is "shutdown", not speed)
+NO_VARIABLE = {"SDV", "BDV", "ESDV", "XV", "SY", "I"}
+
+
 def variable(letters: str | None) -> str | None:
+    if letters and letters.upper() in NO_VARIABLE:
+        return None
     return FIRST.get(letters[0].upper()) if letters else None
 
 

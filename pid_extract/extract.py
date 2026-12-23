@@ -53,6 +53,11 @@ def _clean(s):
     return s
 
 
+def _at_edge(box_px: list[float], w: int, h: int, margin: float = 2) -> bool:
+    x0, y0, x1, y1 = (float(v) for v in box_px)
+    return min(x0, x1, y0, y1) <= margin or max(x0, x1) >= w - margin or max(y0, y1) >= h - margin
+
+
 def read_tile(llm: LLM, model: str, tile: Tile, rows: int, cols: int) -> TileResult:
     w, h = tile.image.size
     text = TILE_INSTRUCTIONS.format(tile_id=tile.id, w=w, h=h, row=tile.row + 1, rows=rows,
@@ -67,8 +72,12 @@ def read_tile(llm: LLM, model: str, tile: Tile, rows: int, cols: int) -> TileRes
             continue
         extra = {k: _clean(v) for k, v in it.items()
                  if k not in ("kind", "tag", "box", "fully_visible", "confidence")}
-        dets.append(Detection(kind=it.get("kind", "other"), tag=_clean(it.get("tag")), page=tile.page,
-                              box=box, tile=tile.id, fully_visible=bool(it.get("fully_visible", True)),
+        tag = _clean(it.get("tag"))
+        if it.get("kind") == "line":  # the label is the line's tag, whichever field it came back in
+            tag = tag or extra.pop("line_number", None)
+        dets.append(Detection(kind=it.get("kind", "other"), tag=tag, page=tile.page,
+                              box=box, tile=tile.id,
+                              fully_visible=bool(it.get("fully_visible", True)) and not _at_edge(it["box"], w, h),
                               confidence=float(it.get("confidence", 0.5)), fields=extra))
     tables = []
     for t in out.get("tables", []):
@@ -79,12 +88,16 @@ def read_tile(llm: LLM, model: str, tile: Tile, rows: int, cols: int) -> TileRes
                                          bool(t.get("fully_visible", True))))
         except (KeyError, TypeError, ValueError):
             continue
-    return TileResult(tile.id, dets, tables, out.get("notes"))
+    notes = "; ".join(filter(None, [out.get("notes"), *out.get("warnings", [])])) or None
+    return TileResult(tile.id, dets, tables, notes)
 
 
-def read_tiles(llm: LLM, model: str, tiles: list[Tile], workers: int = 4, progress=None) -> list[TileResult]:
-    rows = max(t.row for t in tiles) + 1
-    cols = max(t.col for t in tiles) + 1
+def read_tiles(llm: LLM, model: str, tiles: list[Tile], workers: int = 4, progress=None,
+               grid: tuple[int, int] | None = None) -> list[TileResult]:
+    """grid is (rows, cols) of the whole sheet, needed when tiles is only part of it."""
+    if not tiles:
+        return []
+    rows, cols = grid or (max(t.row for t in tiles) + 1, max(t.col for t in tiles) + 1)
     results: list[TileResult] = []
     with ThreadPoolExecutor(max_workers=workers) as pool:
         futs = {pool.submit(read_tile, llm, model, t, rows, cols): t for t in tiles}

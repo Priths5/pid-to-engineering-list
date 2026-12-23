@@ -5,6 +5,8 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
+SHELL_ENV = dict(os.environ)  # as started, before .env is added; the web app passes this on to runs
+
 try:
     from dotenv import load_dotenv
 
@@ -38,6 +40,9 @@ class Settings:
     repair_model: str = field(
         default_factory=lambda: os.getenv("PID_REPAIR_MODEL", os.getenv("PID_MODEL", "claude-sonnet-5-5"))
     )
+    # How hard the model works on each request (low, medium, high). Newer models always think first,
+    # and thinking is billed as output. Leave blank for models that do not take an effort setting.
+    effort: str = field(default_factory=lambda: os.getenv("PID_EFFORT", "medium"))
     # Rendering and tiling
     dpi: int = 200               # tile render resolution
     repair_dpi: int = 300        # close-up re-read resolution
