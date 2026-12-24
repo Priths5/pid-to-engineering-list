@@ -112,3 +112,57 @@ def test_missed_valves_are_found_from_symbol_size():
 def test_text_touching_the_tile_edge_counts_as_cut():
     from pid_extract.extract import _at_edge
     assert _at_edge([10, 900, 40, 1000], 1000, 1000) and not _at_edge([10, 900, 40, 980], 1000, 1000)
+
+
+def _seen(kind, tag, box, tile, whole=True, conf=0.9, **fields):
+    from pid_extract.extract import Detection
+    return Detection(kind=kind, tag=tag, page=0, box=box, tile=tile, fully_visible=whole, confidence=conf, fields=fields)
+
+
+def test_pieces_cut_by_a_tile_edge_do_not_become_rows():
+    from pid_extract.merge import merge_detections
+    items = merge_detections([
+        _seen("instrument", "FI-200", (100, 0, 140, 40), "b", letters="FI", number="200"),
+        _seen("instrument", None, (99, 0, 112, 40), "a", whole=False, conf=0.3),
+        _seen("instrument", "FT-200", (170, 0, 210, 40), "b", letters="FT", number="200"),
+        _seen("line", '4"-HC-200-A1', (300, 0, 400, 10), "b"),
+        _seen("line", '4"-H', (300, 0, 318, 10), "a", whole=False),
+        _seen("equipment", "10-V-200", (0, 100, 500, 300), "a", whole=False),
+        _seen("equipment", "00", (420, 100, 800, 300), "b", whole=False, conf=0.5),
+    ])
+    assert sorted(i.tag for i in items) == ["10-V-200", '4"-HC-200-A1', "FI-200", "FT-200"]
+    vessel = next(i for i in items if i.kind == "equipment")
+    assert vessel.box == (0, 100, 800, 300) and not any("disagree" in f for i in items for f in i.flags)
+
+
+def test_neighbouring_vessels_stay_apart():
+    from pid_extract.merge import merge_detections
+    items = merge_detections([_seen("equipment", "V-1", (0, 0, 100, 50), "a", whole=False),
+                              _seen("equipment", "V-2", (90, 0, 200, 50), "b", whole=False)])
+    assert len(items) == 2
+
+
+def test_interlock_with_a_hidden_letter():
+    from pid_extract.merge import merge_detections
+    got = merge_detections([
+        _seen("instrument", "I-7", (0, 0, 30, 30), "a", letters="I", number="7", symbol="diamond"),
+        _seen("instrument", "7", (300, 0, 330, 30), "a", conf=0.5, number="7", symbol="diamond"),
+        _seen("instrument", "8", (600, 0, 630, 30), "a", conf=0.5, number="8", symbol="diamond")])
+    assert sorted(i.tag for i in got) == ["8", "I-7", "I-7"]
+
+
+def test_internals_garbled_sizes_and_marks_beside_valves():
+    from pid_extract.lists import build_lists
+    from pid_extract.merge import Item, Table
+    def item(kind, tag, box, **f):
+        return Item(id=f"{kind}-{tag}", kind=kind, tag=tag, page=0, box=box, confidence=0.9, fields=f, sources=["a"])
+    lists = build_lists(
+        [item("equipment", "V-1", (0, 0, 500, 200)), item("equipment", "BAFFLE", (50, 50, 60, 100)),
+         item("equipment", "FLARE", (900, 0, 950, 50)), item("nozzle", "N1", (0, 0, 9, 9)),
+         item("valve", None, (100, 0, 110, 10), text_nearby="K2")]
+        + [item("line", t, (0, 0, 50, 5)) for t in ('2"-PT-20-101-A', '3"-PT-20-102-A', "TBA-PT-20-103-A", "BA-PW-20-104-A")],
+        [Table(0, (0, 300, 50, 400), "NOZZLES V-1", ["NO", "SIZE"], [["N1", "2"], ["K2", "2"], ["K3", "2"]], ["a"])])
+    assert [r["tag"] for r in lists["equipment"]] == ["FLARE", "V-1"]
+    assert [bool(r["flags"]) for r in lists["nozzles"]] == [False, False, True]
+    garbled = next(r for r in lists["lines"] if r["sequence"] == "104")
+    assert garbled["size"] is None and garbled["fluid"] == "PW" and "BA" in garbled["flags"][0]

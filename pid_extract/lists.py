@@ -3,10 +3,11 @@ of each place it was seen, so the review screen can jump straight to it."""
 from __future__ import annotations
 
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 
 from . import isa
-from .merge import Item, Table
+from .geometry import center, contains_point
+from .merge import Item, Table, norm_tag
 
 
 def _occ(it: Item) -> dict:
@@ -127,9 +128,15 @@ def line_list(items: list[Item]) -> list[dict]:
         if it.kind == "line" and it.tag:
             groups[it.tag].append(it)
     rows = []
+    sized = Counter(len(t.split("-")) for t in groups if parse_line_number(t)["size"])
+    usual = next((n for n, k in sized.most_common(1) if k >= 3), None)
     for n, (tag, its) in enumerate(sorted(groups.items(), key=lambda kv: parse_line_number(kv[0])["sequence"] or kv[0]), 1):
         p = parse_line_number(tag)
         row = _base(f"LINE-{n:03d}", its)
+        first, _, rest = tag.partition("-")
+        if not p["size"] and len(tag.split("-")) == usual:  # as long as its neighbours, so the size is there but garbled
+            p = parse_line_number(rest)
+            row["flags"].append(f"size not readable (read as {first})")
         row.update({"line_number": tag, **{k: v for k, v in p.items() if k != "parsed"},
                     "from": None, "to": None, "notes": _f(its, "text_nearby")})
         if not p["parsed"]:
@@ -143,8 +150,13 @@ def equipment_list(items: list[Item], tables: list[Table]) -> list[dict]:
     for it in items:
         if it.kind == "equipment" and it.tag:
             groups[it.tag].append(it)
+    def internal(its: list[Item]) -> bool:  # a name without a number, inside other equipment: a baffle, weir...
+        return not re.search(r"\d", its[0].tag) and all(any(
+            o.tag != it.tag and o.page == it.page and contains_point(o.box, *center(it.box))
+            for os in groups.values() for o in os) for it in its)
+
     rows = []
-    for n, (tag, its) in enumerate(sorted(groups.items()), 1):
+    for n, (tag, its) in enumerate(sorted((t, i) for t, i in groups.items() if not internal(i)), 1):
         row = _base(f"EQ-{n:03d}", its)
         row.update({"tag": tag, "description": _f(its, "text_nearby"), "data": {}})
         rows.append(row)
@@ -185,6 +197,9 @@ def nozzle_list(items: list[Item], tables: list[Table]) -> list[dict]:
     scheduled = {mark(row["nozzle"]) for row in rows}
     for row in rows:
         marks = [it for tag, its in on_drawing.items() if mark(tag) == mark(row["nozzle"]) for it in its]
+        if not marks:  # the mark may have been read as the text beside a valve or instrument
+            marks = [it for it in items if it.kind != "nozzle"
+                     and norm_tag(it.fields.get("text_nearby")) == norm_tag(row["nozzle"])]
         row["occurrences"].extend(_occ(it) for it in marks)
         if on_drawing and not marks:
             row["flags"].append("nozzle not found on the drawing")

@@ -95,8 +95,10 @@ def find_valve_suspects(items: list[Item], shapes_by_page: dict[int, list[Shape]
                 continue
             if any(contains_point(o.box, *center(s.box)) for o in suspects if o.page == page):
                 continue
-            suspects.append(Suspect(page, s.box, "A symbol the size of this sheet's valves was not read "
-                                    "in the first pass.", kind="valve"))
+            twins = sum(abs(s.size - a) <= tol * a for a in in_valves)
+            suspects.append(Suspect(page, s.box, f"This circle was not read in the first pass. {twins} circles of the "
+                                    "same size on this sheet were read as valves, some with the pipe drawn through "
+                                    "the circle.", kind="valve"))
     return suspects
 
 

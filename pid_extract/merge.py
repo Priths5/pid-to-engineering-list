@@ -6,7 +6,7 @@ import re
 from dataclasses import dataclass, field
 
 from .extract import Detection, TableDetection
-from .geometry import Box, center, contains_point, dist, expand, intersection, iou, union
+from .geometry import Box, area, center, contains_point, dist, expand, intersection, iou, union
 from .vector import Shape
 
 
@@ -68,9 +68,27 @@ def _cut_label(a: Detection, b: Detection) -> bool:
     return joined is not None and (not whole or joined == whole[0])
 
 
+def _piece_of(a: Detection, b: Detection) -> bool:
+    """Is a only a piece of b, left over where a tile edge cut the symbol, label or vessel?"""
+    if a.fully_visible or a.kind != b.kind or a.page != b.page or not area(a.box):
+        return False
+    ta, tb = key_tag(a), key_tag(b)
+    if a.kind == "equipment":  # a long vessel spans tiles: pieces overlap and line up along one axis
+        if b.fully_visible or not intersection(a.box, b.box) or (ta and not (tb and tb != ta and ta in tb)):
+            return False
+        return any(abs(a.box[i] - b.box[i]) + abs(a.box[i + 2] - b.box[i + 2]) < 0.1 * (b.box[i + 2] - b.box[i])
+                   for i in (0, 1))
+    inside = intersection(a.box, b.box) >= 0.7 * area(a.box) and area(a.box) < 0.8 * area(b.box)
+    if a.kind == "instrument":  # bubbles do not overlap, so a cut one inside a whole one is the same bubble
+        return inside and b.fully_visible
+    return inside and a.kind in ("line", "off_page") and bool(ta and tb and ta in tb)
+
+
 def _same(a: Detection, b: Detection) -> bool:
     if a.kind != b.kind or a.page != b.page:
         return False
+    if _piece_of(a, b) or _piece_of(b, a):
+        return True
     ta, tb = key_tag(a), key_tag(b)
     if ta and tb and ta != tb:
         return _cut_label(a, b)
@@ -115,11 +133,13 @@ def merge_detections(dets: list[Detection]) -> list[Item]:
             for k, v in d.fields.items():
                 if v and not fields.get(k):
                     fields[k] = v
-        tags = {key_tag(d) for d in group if key_tag(d)}
+        pieces = [d for d in group if d is not best and _piece_of(d, best)]
+        group_whole = [d for d in group if not any(d is p for p in pieces)]
+        tags = {key_tag(d) for d in group_whole if key_tag(d)}
         tag, box, rebuilt = key_tag(best) or (best.tag and norm_tag(best.tag)), best.box, False
         if len(tags) > 1 and best.kind in ("line", "off_page"):
             text = tag
-            for d in group:
+            for d in group_whole:
                 text = text and key_tag(d) and join_cut_text(text, key_tag(d))
             if text:
                 rebuilt = text != tag
@@ -133,12 +153,17 @@ def merge_detections(dets: list[Detection]) -> list[Item]:
         if len(tags) > 1:
             item.flags.append("tiles disagree: " + " / ".join(sorted(tags)))
             item.confidence = min(item.confidence, 0.4)
-        if rebuilt:
+        if pieces and best.kind == "equipment":
+            for d in pieces:
+                item.box = union(item.box, d.box)
+            item.flags.append("joined from pieces in several tiles")
+        elif rebuilt:
             item.flags.append("label joined from two tiles")
         elif not best.fully_visible:
             item.flags.append("only seen cut by a tile edge")
         items.append(item)
 
+    _name_interlocks(items)
     items.sort(key=lambda it: (it.page, it.kind, round(it.box[1] / 20), it.box[0]))
     counters: dict[str, int] = {}
     for it in items:
@@ -147,6 +172,19 @@ def merge_detections(dets: list[Detection]) -> list[Item]:
         counters[prefix] = counters.get(prefix, 0) + 1
         it.id = f"{prefix}-{counters[prefix]:04d}"
     return items
+
+
+def _name_interlocks(items: list[Item]) -> None:
+    """A bare diamond whose letter is hidden by a signal line, but whose number belongs to an interlock
+    read elsewhere on the sheet, is that interlock."""
+    known = {it.tag for it in items if it.kind == "instrument" and it.fields.get("letters") == "I"}
+    for it in items:
+        symbol, number = (it.fields.get("symbol") or "").lower(), it.fields.get("number")
+        if (it.kind == "instrument" and not it.fields.get("letters") and "diamond" in symbol
+                and "square" not in symbol and norm_tag(f"I-{number}") in known):
+            it.tag, it.fields["letters"] = norm_tag(f"I-{number}"), "I"
+            it.confidence = max(it.confidence, 0.6)
+            it.flags.append("letter not legible, taken as interlock I")
 
 
 def snap_instruments(items: list[Item], shapes: list[Shape]) -> None:
