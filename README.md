@@ -54,13 +54,17 @@ drawing before it answers (`pid_extract/chat.py`).
 
 ## Command line
 
-```bash
-python -m pid_extract demo samples/hp_separator_20VA301.pdf       # invented tags, free
-python -m pid_extract estimate samples/hp_separator_20VA301.pdf   # tiles + cost estimate, free
-python -m pid_extract run samples/hp_separator_20VA301.pdf --tiles p1_r1_c2,p1_r2_c3   # try 2 tiles
-python -m pid_extract run samples/hp_separator_20VA301.pdf        # full run
-python -m pid_extract spend                                       # total spent so far
+Run `run.bat` (or `run.sh`) once first; it installs the packages into `.venv`. Then, from this folder in PowerShell:
+
+```powershell
+.venv\Scripts\python.exe -m pid_extract demo samples/hp_separator_20VA301.pdf       # invented tags, free
+.venv\Scripts\python.exe -m pid_extract estimate samples/hp_separator_20VA301.pdf   # tiles + cost estimate, free
+.venv\Scripts\python.exe -m pid_extract run samples/hp_separator_20VA301.pdf --tiles "p1_r1_c2,p1_r2_c3"   # try 2 tiles
+.venv\Scripts\python.exe -m pid_extract run samples/hp_separator_20VA301.pdf        # full run
+.venv\Scripts\python.exe -m pid_extract spend                                       # total spent so far
 ```
+
+On Mac or Linux, use `.venv/bin/python` instead of `.venv\Scripts\python.exe`.
 
 Output goes to `runs/<drawing>/`: `run.json` (all rows with locations, for the review app),
 `lists.xlsx`, and the rendered page image.
@@ -108,7 +112,7 @@ hard-coded.
 - Every model response is cached on disk (`.cache/llm`), so re-running costs nothing.
 - Tiles with nothing drawn on them are skipped without a call.
 - Each run stops calling the model past `PID_MAX_RUN_USD` (default $3).
-- `.cache/cost_ledger.jsonl` records every call; `python -m pid_extract spend` totals it.
+- `.cache/cost_ledger.jsonl` records every call; `.venv\Scripts\python.exe -m pid_extract spend` totals it.
 - A full first pass on the sample sheet is about 20 tiles. The app estimates $0.90; the actual cost
   has been about half of that.
 
@@ -120,9 +124,11 @@ key to the browser, and refuses requests from other web pages.
 
 ## Tests
 
-```bash
-pytest -q
+```powershell
+.venv\Scripts\python.exe -m pytest -q
 ```
+
+On Mac or Linux: `.venv/bin/python -m pytest -q`.
 
 `tests/test_app.py` covers the app: uploads, saved reviews, undo, export, unsafe paths, a refused key.
 `tests/test_pipeline_fake.py` runs the whole pipeline on the sample with a fake model (no API
