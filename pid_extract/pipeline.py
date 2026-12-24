@@ -13,9 +13,10 @@ from . import export, render, validate
 from .config import Settings, price_for
 from .extract import read_tiles
 from .llm import LLM
-from .merge import merge_detections, merge_tables, snap_instruments
+from .merge import merge_detections, merge_tables, pair_valve_bubbles, snap_instruments
 from .repair import find_suspects, find_valve_suspects, run_repairs
 from .lists import build_lists
+from .trace import trace_pdf
 from .vector import read_vectors
 
 log = logging.getLogger(__name__)
@@ -45,7 +46,7 @@ def run(pdf_path: str, out_dir: Path, llm: LLM, settings: Settings, pages: list[
 
     all_dets, all_tables, tile_log, shapes_by_page, page_info = [], [], [], {}, []
     n_all = 0
-    read_areas = {}  # page -> parts of it that were read
+    read_areas, tile_areas = {}, {}  # page -> parts of it that were read
     for p in pages:
         vec = read_vectors(pdf_path, p)
         shapes_by_page[p] = vec.shapes
@@ -61,6 +62,7 @@ def run(pdf_path: str, out_dir: Path, llm: LLM, settings: Settings, pages: list[
         if tile_filter:
             tiles = [t for t in tiles if t.id in tile_filter]
         read_areas[p] = [t.box_pt for t in tiles]
+        tile_areas[p] = [(t.box_pt, t.id) for t in tiles]
         progress(f"page {p + 1}: {len(tiles)} tiles, {len(vec.shapes)} vector shapes")
 
         def on_tile(tid, res):
@@ -95,7 +97,19 @@ def run(pdf_path: str, out_dir: Path, llm: LLM, settings: Settings, pages: list[
             items.extend(new)
             progress(f"close-up pass added {len(new)} missed items")
 
+    pair_valve_bubbles(items)
     tables = merge_tables(all_tables)
+    bad = {t["tile"] for t in failed}
+    readable = {p: [b for b, tid in areas if tid not in bad] for p, areas in tile_areas.items()}
+    try:
+        traced = trace_pdf(pdf_path, items, tables, readable)
+    except Exception:  # the lists are still good without it
+        log.exception("pipe tracing failed")
+        traced = {}
+    for p in pages:
+        t = traced.get(p) or {"traced": False}
+        progress(f"page {p + 1}: " + (f"pipes traced from {t['labels_placed']} line labels" if t["traced"]
+                                      else "pipes not traced, keeping the model's reading"))
     lists = build_lists(items, tables)
     findings = validate.check(lists)
     digest = hashlib.sha256(Path(pdf_path).read_bytes()).hexdigest()[:12]
@@ -103,6 +117,7 @@ def run(pdf_path: str, out_dir: Path, llm: LLM, settings: Settings, pages: list[
         "meta": {"source": Path(pdf_path).name, "sha": digest, "created": time.strftime("%Y-%m-%d %H:%M"),
                  "model": settings.model, "repair_model": settings.repair_model, "dpi": settings.dpi,
                  "seconds": round(time.time() - t0, 1), "spend": llm.spend.as_dict(), "tiles": tile_log,
+                 "traced": {str(p): t for p, t in traced.items()},
                  "partial": n_all > len(tile_log),
                  "read_areas": [{"page": p, "box": [round(v, 1) for v in b]} for p, bs in read_areas.items() for b in bs],
                  "demo": bool(getattr(llm, "demo", False))},

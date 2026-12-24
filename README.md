@@ -69,12 +69,14 @@ Output goes to `runs/<drawing>/`: `run.json` (all rows with locations, for the r
 
 ```
 PDF ─┬─ render page ─ overlapping tiles ─ Claude reads each tile ─┐
-     │                                   (forced tool call, JSON)  │
+     │                                   (structured JSON answers) │
      └─ vector geometry (circles, squares) ─────────────┐          │
                                                         ▼          ▼
                      merge duplicates from tile overlaps, snap instruments onto exact bubbles
                                                         │
                      close-up pass: re-read low-confidence tags, and bubble- or valve-sized symbols nobody read
+                                                        │
+                     trace pipes along the line work: line numbers, From/To, connections (vector PDFs)
                                                         │
                      build lists (ISA-5.1 letter decoding, line-number parsing) ─ rule checks ─ JSON + Excel
 ```
@@ -88,7 +90,12 @@ PDF ─┬─ render page ─ overlapping tiles ─ Claude reads each tile ─�
    PDFs fall back to the model's box.
 4. **Second look.** The pipeline learns this sheet's bubble size from what it found, then
    re-reads, at 300 dpi, every bubble no row covers and every low-confidence or disputed tag.
-5. **Lists and checks.** Letters are decoded with ISA-5.1 (marked as derived), line numbers are
+5. **Trace the pipes.** On vector PDFs, the drawn lines are joined into a network, across valves, reducers and
+   crossings. Each line-number label is attached to its pipe, so valves, tie-ins and instruments get the line they sit on,
+   and lines get From and To by following the flow arrows (`pid_extract/trace.py`). No model call is involved.
+   Traced values are underlined with dots in the app; selecting the row lights up the pipe it followed. Where the drawing
+   does not settle it (no number on the pipe, no arrow, several candidates) the cell stays blank and says why.
+6. **Lists and checks.** Letters are decoded with ISA-5.1 (marked as derived), line numbers are
    split into size/fluid/area/sequence/class where the format allows, and rule checks flag issues:
    tags in the nozzle table missing from the drawing, controllers without transmitters, on-off
    valves without solenoids, actuated valves without fail positions, TBA values and more.
@@ -99,9 +106,11 @@ hard-coded.
 ## Cost control
 
 - Every model response is cached on disk (`.cache/llm`), so re-running costs nothing.
+- Tiles with nothing drawn on them are skipped without a call.
 - Each run stops calling the model past `PID_MAX_RUN_USD` (default $3).
 - `.cache/cost_ledger.jsonl` records every call; `python -m pid_extract spend` totals it.
-- A full first pass on the sample sheet is about 20 tiles, roughly $0.90 with Sonnet 5.5.
+- A full first pass on the sample sheet is about 20 tiles. The app estimates $0.90; the actual cost
+  has been about half of that.
 
 ## The app
 
@@ -119,9 +128,24 @@ pytest -q
 `tests/test_pipeline_fake.py` runs the whole pipeline on the sample with a fake model (no API
 calls) and checks that locations survive tiling, merging and snapping.
 
+`tests/test_trace.py` checks pipe tracing on small invented drawings.
+
+## Tried on other drawings
+
+Each run was compared with the drawing by eye (the DEXPI one also with its published data file). The drawings are not in
+this repository.
+
+| Drawing | Kind | Result |
+|---|---|---|
+| The sample sheet | vector | Tracing gave 44 of 78 valves a line number, both ends of 14 of 17 lines, and the line of 11 of 13 tie-ins. None was wrong. Most blanks are pipes with no number on the drawing. |
+| [DEXPI C01](https://gitlab.com/dexpi/TrainingTestCases) (CC BY 4.0) | vector, German style, space-separated line numbers | All 12 lines, 5 equipment and 11 valves found. 1 of 3 tie-ins is wrong (a pipe-class mark read as a connector). |
+| [LLNL PID-0301](https://www.osti.gov/servlets/purl/1357363), page 44 | scan | All 77 instrument tags (3 extra), 33 of 34 lines, 74 of 80 valves (2 extra), all 23 off-page connectors (1 extra). Interlock diamonds are only partly listed. |
+
 ## Limits (so far)
 
-- Untagged items are associated with lines only if the model reads the line label nearby;
-  geometric line tracing is not done yet.
+- Pipes are traced on vector PDFs only. On scans the line number of a valve is what the model reads beside it, so many
+  stay blank.
+- Hoses and other special items (such as `SP-` tags) have no list of their own.
+- Interlock diamonds are often missed or read as something else on scans.
 - Page rotation other than 0° is not handled.
 - Letter descriptions are derived from ISA-5.1 and should be confirmed against the project legend.

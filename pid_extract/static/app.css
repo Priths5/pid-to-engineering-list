@@ -147,6 +147,9 @@ td.changed { color: var(--edited); font-weight: 600; }
 .facts-line span:first-child { font-weight: 600; }
 .flags { color: var(--rejected); font-size: 13px; }
 .was { color: var(--edited); font-size: 13px; }
+td.traced { text-decoration: underline dotted var(--select); text-underline-offset: 3px; }
+.trace { margin: 0; padding: 0; list-style: none; font-size: 13px; }
+.trace b { font-weight: 600; }
 .places button { min-height: 26px; padding: 0 9px; }
 .detail input { width: 100%; }
 .detail .actions { margin-top: auto; }

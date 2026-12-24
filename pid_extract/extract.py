@@ -60,6 +60,8 @@ def _at_edge(box_px: list[float], w: int, h: int, margin: float = 2) -> bool:
 
 def read_tile(llm: LLM, model: str, tile: Tile, rows: int, cols: int) -> TileResult:
     w, h = tile.image.size
+    if tile.image.convert("L").getextrema()[0] > 245:  # nothing drawn here, so nothing to pay for
+        return TileResult(tile.id, [], [], "empty")
     text = TILE_INSTRUCTIONS.format(tile_id=tile.id, w=w, h=h, row=tile.row + 1, rows=rows,
                                     col=tile.col + 1, cols=cols)
     out = llm.call_tool(model=model, system=SYSTEM, image_png=tile.png_bytes(), text=text,

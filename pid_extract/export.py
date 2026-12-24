@@ -60,6 +60,13 @@ def _changes(name: str, row: dict) -> str:
     return "; ".join(f"{titles.get(k, k)}: {_cell(v) or '(blank)'}" for k, v in (row.get("original") or {}).items())
 
 
+def _traced(name: str, row: dict) -> str:
+    """Values worked out by following the pipes, and why others are blank."""
+    titles = dict(COLUMNS.get(name, []))
+    return "; ".join(f"{titles.get(k, k)}: " + (f"{round(t['confidence'] * 100)}%, " if t["value"] else "blank, ") + t["how"]
+                     for k, t in (row.get("trace") or {}).items())
+
+
 def _cell(v):
     if isinstance(v, dict):
         return "; ".join(f"{k}: {x}" for k, x in v.items())
@@ -107,7 +114,7 @@ def to_excel(run: dict, path):
         ws = wb.create_sheet(TITLES.get(name, name)[:31])
         cols = COLUMNS.get(name, [])
         header = ["Row"] + [c[1] for c in cols] + ["Status", "Confidence", "Page", "Location on sheet (x, y pt)",
-                                                    "Seen", "Flags", "Model read (before edits)", "Reviewer note"]
+                                                    "Seen", "Flags", "Traced along the pipes", "Model read (before edits)", "Reviewer note"]
         ws.append(header)
         for r in rows:
             if r["status"] == "rejected":
@@ -116,7 +123,7 @@ def to_excel(run: dict, path):
             first = occ[0]
             _append(ws, [r["row_id"]] + [_cell(r.get(k)) for k, _ in cols] +
                       [r["status"], r.get("confidence"), (first.get("page", 0) + 1) if first else None, _location(r),
-                       len(occ), "; ".join(r.get("flags", [])), _changes(name, r), r.get("review_note")])
+                       len(occ), "; ".join(r.get("flags", [])), _traced(name, r), _changes(name, r), r.get("review_note")])
             fill = STATUS_FILL.get(r["status"])
             if fill:
                 for c in ws[ws.max_row]:

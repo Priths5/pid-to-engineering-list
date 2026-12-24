@@ -154,7 +154,7 @@ def run_repairs(llm: LLM, model: str, pdf_path: str, items: list[Item], suspects
                 if not r.get("is_instrument"):
                     it.flags.append("close-up says this may not be an instrument")
                     it.confidence = min(it.confidence, 0.3)
-                elif letters and number:
+                elif letters and number and ".." not in f"{letters}{number}":  # dots stand for characters it could not see
                     new_tag = norm_tag(f"{letters}-{number}")
                     if new_tag != it.tag:
                         it.flags.append(f"close-up read {new_tag} (first pass: {it.tag})")

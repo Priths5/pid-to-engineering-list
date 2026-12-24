@@ -6,10 +6,33 @@ import re
 from collections import defaultdict
 
 from . import isa
+from .geometry import gap
 
 
 def _finding(severity: str, check: str, message: str, rows: list[str]) -> dict:
     return {"severity": severity, "check": check, "message": message, "rows": rows}
+
+
+def _together(places: list[dict]) -> bool:
+    """A bubble and the valve it names, drawn side by side, are one place."""
+    (a, b), more = (p["box"] for p in places[:2]), places[2:]
+    return not more and places[0]["page"] == places[1]["page"] and gap(a, b) < 1.5 * max(a[2] - a[0], a[3] - a[1])
+
+
+def _summarise(found: list[dict], of: dict[str, int]) -> list[dict]:
+    """The same remark on most of a kind of item says something about the drawing's conventions, not about
+    each item. It becomes one remark, so the others stay visible."""
+    out, kinds = [], defaultdict(list)
+    for f in found:
+        kinds[f["check"], f.pop("about", None)].append(f)
+    for (check_name, about), group in kinds.items():
+        total = of.get(check_name, 0)
+        if about and len(group) >= 6 and len(group) >= 0.6 * total:
+            out.append(_finding("info", check_name, f"{len(group)} of {total} {about}. The drawing may simply not show this.",
+                                list(dict.fromkeys(i for f in group for i in f["rows"]))))
+        else:
+            out += group
+    return out
 
 
 TAG_IN_TEXT = re.compile(r"\b([A-Z]{1,5})[-\s]?(\d{3,6}[A-Z]?)\b")
@@ -49,16 +72,18 @@ def check(lists: dict[str, list[dict]]) -> list[dict]:
                                     f"Loop {loop} has a controller but no valve or output found in the same loop.", ids))
         if has(lambda L: L in ("SDV", "BDV", "ESDV", "XV")):
             if not has(lambda L: L.startswith("ZS")):
-                out.append(_finding("info", "on-off valve", f"Loop {loop}: on-off valve without position switches.", ids))
+                out.append(_finding("info", "on-off valve", f"Loop {loop}: on-off valve without position switches.", ids)
+                           | {"about": "on-off valve loops have no position switches as separate bubbles"})
             if not has(lambda L: L == "SY" or L.endswith("Y")):
                 out.append(_finding("warning", "on-off valve",
-                                    f"Loop {loop}: on-off valve without a solenoid (SY) or logic output shown.", ids))
+                                    f"Loop {loop}: on-off valve without a solenoid (SY) or logic output shown.", ids)
+                           | {"about": "on-off valve loops show no solenoid (SY) or logic output"})
 
     # 3. Actuated valves without a fail position
     for v in lists["valves"]:
         if v["actuated"] and not v["position"] and (v["tag"] or "").split("-")[0] not in ("PSV", "PRV"):
             out.append(_finding("warning", "fail position", f"{v['tag']}: actuated valve with no fail position.",
-                                [v["row_id"]]))
+                                [v["row_id"]]) | {"about": "actuated valves have no fail position"})
 
     # 4. Values still to be confirmed (TBA/TBC/HOLD)
     for name, rows in lists.items():
@@ -71,8 +96,8 @@ def check(lists: dict[str, list[dict]]) -> list[dict]:
     # 5. Line numbers: same sequence with different sizes or classes
     seq: dict[str, list[dict]] = defaultdict(list)
     for r in lists["lines"]:
-        if r.get("sequence"):
-            seq[r["sequence"]].append(r)
+        if r.get("sequence"):  # numbering starts again in each area
+            seq[" ".join(filter(None, [r.get("area"), r["sequence"]]))].append(r)
     for s, rows in seq.items():
         if len(rows) > 1:
             out.append(_finding("warning", "line numbers",
@@ -81,12 +106,19 @@ def check(lists: dict[str, list[dict]]) -> list[dict]:
 
     # 6. Field instruments drawn more than once (shared displays may repeat; field devices should not)
     for r in inst:
-        if r["location"] == "Field" and len(r["occurrences"]) > 1:
+        if r["location"] == "Field" and len(r["occurrences"]) > 1 and not _together(r["occurrences"]):
             out.append(_finding("info", "duplicate tag",
                                 f"{r['tag']} appears {len(r['occurrences'])} times; check it is one device.", [r["row_id"]]))
 
-    # 7. Unreadable or unrecognised letter codes
+    # 7. Off-page connections on a pipe that carries no number
+    for r in lists["tie_ins"]:
+        if not r.get("line_number") and "no line number" in (r.get("trace") or {}).get("line_number", {}).get("how", ""):
+            out.append(_finding("info", "line numbers", f"The pipe at {r.get('description') or r.get('reference') or r['row_id']}"
+                                " has no line number on this sheet.", [r["row_id"]]))
+
+    # 8. Unreadable or unrecognised letter codes
     for r in inst:
         if r["letters"] and not isa.describe(r["letters"]):
             out.append(_finding("warning", "tag format", f"{r['tag']}: letters not recognised.", [r["row_id"]]))
-    return out
+    onoff = {loop for loop, rows in loops.items() if any(r["letters"] in ("SDV", "BDV", "ESDV", "XV") for r in rows)}
+    return _summarise(out, {"on-off valve": len(onoff), "fail position": sum(bool(v["actuated"]) for v in lists["valves"])})

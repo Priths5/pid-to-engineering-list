@@ -26,12 +26,13 @@ SPECIAL = {
     "PSV": "Pressure safety valve", "PRV": "Pressure relief valve", "PSE": "Pressure safety element (rupture disc)",
     "TSV": "Thermal safety valve", "LG": "Level gauge (glass)", "PG": "Pressure gauge", "TG": "Temperature gauge",
     "SDV": "Shutdown valve", "BDV": "Blowdown valve", "ESDV": "Emergency shutdown valve", "XV": "On-off valve",
+    "SV": "Solenoid or safety valve",
     "HV": "Hand-operated valve", "SY": "Solenoid valve", "I": "Interlock",
 }
 VALVE_PREFIXES = {"PSV", "PRV", "TSV", "SDV", "BDV", "ESDV", "XV", "HV", "PCV", "LCV", "FCV", "TCV",
                   "PV", "LV", "FV", "TV", "HCV"}
 
-TAG_RE = re.compile(r"^\s*([A-Z]{1,6})[\s\-_]*([0-9][0-9A-Z/\-]*)\s*$")
+TAG_RE = re.compile(r"^\s*([A-Z]{1,6})[\s\-_]*([0-9][0-9A-Z./\-]*)\s*$")
 
 
 def split_tag(tag: str | None) -> tuple[str | None, str | None]:
@@ -39,6 +40,12 @@ def split_tag(tag: str | None) -> tuple[str | None, str | None]:
         return None, None
     m = TAG_RE.match(tag.upper())
     return (m.group(1), m.group(2)) if m else (None, None)
+
+
+def loop_number(number: str | None) -> str | None:
+    """30103A -> 30103, 4750.03 -> 4750.03, 0301-06 -> 0301-06"""
+    m = re.match(r"\d+(?:[.-]\d+)*", number or "")
+    return m.group(0) if m else number
 
 
 def describe(letters: str | None) -> str | None:
@@ -73,7 +80,7 @@ def describe(letters: str | None) -> str | None:
 
 
 # Devices whose first letter does not name something being measured (S in SDV is "shutdown", not speed)
-NO_VARIABLE = {"SDV", "BDV", "ESDV", "XV", "SY", "I"}
+NO_VARIABLE = {"SDV", "BDV", "ESDV", "XV", "SV", "SY", "I"}
 
 
 def variable(letters: str | None) -> str | None:
@@ -92,12 +99,14 @@ def location_from_symbol(symbol: str | None) -> str:
         return "Computer function"
     if "diamond" in s and "square" in s:
         return "PLC / SIS logic"
-    if "square" in s or "shared" in s:
+    oval = "oval" in s or "rounded" in s  # ISO style bubbles
+    if "square" in s or ("shared" in s and not oval):
         return "DCS shared display"
-    if "line" in s and "circle" in s:
+    bubble = oval or "circle" in s or "bubble" in s
+    if bubble and ("line" in s or "panel" in s):
         return "Control room"
     if "diamond" in s:
         return "Interlock / logic"
-    if "circle" in s or "bubble" in s:
+    if bubble:
         return "Field"
     return "Unknown"

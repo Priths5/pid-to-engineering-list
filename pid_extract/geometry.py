@@ -19,6 +19,11 @@ def iou(a: Box, b: Box) -> float:
     return inter / union if union else 0.0
 
 
+def gap(a: Box, b: Box) -> float:
+    """Shortest distance between two boxes, 0 if they touch."""
+    return (max(a[0] - b[2], b[0] - a[2], 0) ** 2 + max(a[1] - b[3], b[1] - a[3], 0) ** 2) ** 0.5
+
+
 def center(b: Box) -> tuple[float, float]:
     return ((b[0] + b[2]) / 2, (b[1] + b[3]) / 2)
 

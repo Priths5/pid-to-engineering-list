@@ -166,3 +166,61 @@ def test_internals_garbled_sizes_and_marks_beside_valves():
     assert [bool(r["flags"]) for r in lists["nozzles"]] == [False, False, True]
     garbled = next(r for r in lists["lines"] if r["sequence"] == "104")
     assert garbled["size"] is None and garbled["fluid"] == "PW" and "BA" in garbled["flags"][0]
+
+
+def test_line_numbers_in_other_styles():
+    a = parse_line_number("MNc 47121 75HB13 80")
+    assert (a["size"], a["sequence"], a["pipe_class"]) == ("80", "47121", "75HB13")
+    b = parse_line_number('1-1/2"-N2-CU1-0301-02')
+    assert (b["size"], b["fluid"], b["sequence"], b["pipe_class"]) == ('1-1/2"', "N2", "02", "CU1")
+
+
+def test_stacked_connectors_with_the_same_cut_tag_stay_apart():
+    from pid_extract.merge import merge_detections
+    got = merge_detections(
+        [_seen("off_page", f"PID-010{n}", (0, 50 * n, 140, 50 * n + 28), "a") for n in (1, 2, 3)]
+        + [_seen("off_page", "PID-010", (0, 50 * n, 90, 50 * n + 28), "b", whole=False) for n in (1, 2, 3)])
+    assert sorted(i.tag for i in got) == ["PID-0101", "PID-0102", "PID-0103"]
+
+
+def test_tags_of_valves_are_not_line_numbers():
+    from pid_extract.merge import merge_detections
+    got = merge_detections(
+        [_seen("line", f'2"-P-HC3-0400-1{n}', (0, 100 * n, 90, 100 * n + 8), "a") for n in range(5)]
+        + [_seen("valve", f"CH-0400-0{n}", (300, 100 * n, 320, 100 * n + 10), "a", valve_type="check") for n in (1, 2)]
+        + [_seen("line", "CH-0400-03", (300, 400, 350, 408), "a"), _seen("valve", None, (310, 412, 330, 422), "a", valve_type="check")])
+    assert sum(i.kind == "line" for i in got) == 5
+    assert sorted(i.tag for i in got if i.kind == "valve") == ["CH-0400-01", "CH-0400-02", "CH-0400-03"]
+
+
+def test_a_valve_named_by_the_bubble_beside_it_is_one_valve():
+    from pid_extract.lists import build_lists
+    from pid_extract.merge import merge_detections, pair_valve_bubbles
+    dets = []
+    for n, y in enumerate((100, 160)):
+        dets += [_seen("instrument", None, (0, y, 36, y + 36), "a", letters="XV", number=f"04000{n + 1}", symbol="circle"),
+                 _seen("valve", None, (50, y + 28, 70, y + 40), "a", valve_type="ball"),
+                 _seen("valve", None, (50, y + 5, 70, y + 40), "b", valve_type="on-off actuated")]
+    dets += [_seen("valve", f"HV-0400-0{n}", (300, 60 * n, 320, 60 * n + 10), "a", valve_type="ball") for n in (1, 2, 3)]
+    items = merge_detections(dets)
+    pair_valve_bubbles(items)
+    lists = build_lists(items, [])
+    assert sorted(r["tag"] for r in lists["valves"]) == ["HV-0400-01", "HV-0400-02", "HV-0400-03", "XV-0400-01", "XV-0400-02"]
+    assert sorted(r["tag"] for r in lists["instruments"]) == ["XV-0400-01", "XV-0400-02"]  # hand valves are not instruments
+
+
+def test_equipment_table_with_one_column_for_two_pumps():
+    from pid_extract.lists import build_lists
+    from pid_extract.merge import Item, Table
+    pumps = [Item(id=t, kind="equipment", tag=t, page=0, box=(n * 100, 0, n * 100 + 50, 50), confidence=0.9, fields={}, sources=["a"])
+             for n, t in enumerate(("P-1", "P-2", "P-3"))]
+    table = Table(0, (0, 500, 300, 600), None, ["TAG", "P-1", "P-2 / P-3", "V..."],
+                  [["NAME", "METERING PUMP", "TRANSFER PUMP", "VES..."]], ["a"])
+    assert [r["description"] for r in build_lists(pumps, [table])["equipment"]] == ["METERING PUMP", "TRANSFER PUMP", "TRANSFER PUMP"]
+
+
+def test_the_same_remark_on_everything_becomes_one():
+    from pid_extract.validate import _finding, _summarise
+    found = [_finding("warning", "fail position", f"V{n}", [f"VLV-{n}"]) | {"about": "valves have no fail position"} for n in range(8)]
+    assert len(_summarise([dict(f) for f in found], {"fail position": 8})) == 1
+    assert len(_summarise([dict(f) for f in found], {"fail position": 40})) == 8

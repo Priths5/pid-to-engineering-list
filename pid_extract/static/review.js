@@ -291,8 +291,8 @@ export async function review(root, runId) {
         return h("tr", { "data-row": r.row_id, class: r.status + (r.row_id === sel ? " sel" : ""), "aria-selected": String(r.row_id === sel),
           onclick: () => { if (r.row_id !== sel) select(r.row_id); else reveal(true); } },
         h("td", { class: "st", title: STATUS[r.status] }, h("span", { "aria-hidden": "true" }, MARK[r.status]), h("span", { class: "sr" }, STATUS[r.status])),
-        ...cols.map(([k, t], i) => h("td", { "data-col": k, "data-title": t, class: (i === 0 ? "key" : "") + (k in r.original ? " changed" : ""),
-          title: k in r.original ? `Model read: ${text(r.original[k]) || "(blank)"}` : null, ondblclick: () => editCell(r.row_id, k) },
+        ...cols.map(([k, t], i) => h("td", { "data-col": k, "data-title": t, class: (i === 0 ? "key" : "") + (k in r.original ? " changed" : traced(r, k)?.value ? " traced" : ""),
+          title: k in r.original ? `Before your edit: ${text(r.original[k]) || "(blank)"}` : traceNote(r, k), ondblclick: () => editCell(r.row_id, k) },
         text(r[k]) || (i === 0 ? h("span", { class: "muted" }, "No tag") : ""))),
         h("td", { class: "conf" + (low ? " low" : "") }, r.confidence == null ? "" : `${Math.round(r.confidence * 100)}%`,
           attention(r) && h("span", { class: "warn", title: worries(r).join("; ") || "Low confidence" }, " Check")));
@@ -337,9 +337,10 @@ export async function review(root, runId) {
         h("h2", {}, name(r), h("small", {}, r.description || r.valve_type || r.service || "")),
         h("p", { class: "facts-line" }, ...facts.map(([t, c]) => h("span", { class: c }, t))),
         worries(r).length > 0 && h("p", { class: "flags" }, worries(r).join(". ")),
-        Object.keys(r.original).length > 0 && h("p", { class: "was" }, "Model read: ",
+        Object.keys(r.original).length > 0 && h("p", { class: "was" }, "Before your edit: ",
           Object.entries(r.original).sort((a, b) => cols.indexOf(a[0]) - cols.indexOf(b[0])).slice(0, 3)
             .map(([k, v]) => `${Object.fromEntries(run.columns[f.list])[k]} ${text(v) || "(blank)"}`).join(", ")),
+        traces(r, f.list),
         n > 1 && h("p", { class: "places" }, h("button", { type: "button", "aria-label": "Previous place", onclick: () => go(-1) }, "‹"),
           ` Place ${place + 1} of ${n} `, h("button", { type: "button", "aria-label": "Next place", onclick: () => go(1) }, "›")),
         note,
@@ -354,13 +355,26 @@ export async function review(root, runId) {
           }) }, "Reset"))));
   }
 
+  const traced = (r, k) => k in r.original ? null : r.trace?.[k];
+  function traceNote(r, k) {
+    const t = traced(r, k);
+    return t && (t.value ? `Traced along the pipe, ${Math.round(t.confidence * 100)}% sure: ${t.how}` : text(r[k]) ? t.how : `Left blank: ${t.how}`);
+  }
+  function traces(r, list) {
+    const keys = run.columns[list].filter(([k]) => traced(r, k));
+    const groups = new Map();       // columns with the same explanation share a line
+    for (const [k, t] of keys) groups.set(traceNote(r, k), [...(groups.get(traceNote(r, k)) || []), t]);
+    return groups.size > 0 && h("ul", { class: "trace" }, ...[...groups].map(([why, names]) => h("li", {}, h("b", {}, names.join(" and ")), ` ${why}`)));
+  }
+
   function renderBoxes() {
     const wanted = tab === "checks"
       ? [...new Set(run.findings.flatMap(f => f.rows))].map(find).filter(Boolean).map(x => x.r) : rows();
     const chosen = sel && find(sel)?.r;
     if (chosen && !wanted.includes(chosen)) wanted.push(chosen);
     viewer.setBoxes(wanted.flatMap(r => r.occurrences.filter(o => o.page === page)
-      .map(o => ({ id: r.row_id, box: o.box, status: r.status, label: `${name(r)} · ${STATUS[r.status]}` }))), sel);
+      .map(o => ({ id: r.row_id, box: o.box, status: r.status, label: `${name(r)} · ${STATUS[r.status]}` }))), sel,
+      Object.values(chosen?.trace || {}).filter(t => t.page === page).flatMap(t => t.path));
   }
 
   function showPage() {

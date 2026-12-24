@@ -12,6 +12,7 @@ export class Viewer {
     this.over = el.appendChild(document.createElement("canvas"));
     this.tiles = new Map();
     this.boxes = [];
+    this.path = [];      // traced pipe of the selected row, as [x0, y0, x1, y1] pieces
     this.selected = null;
     this.drawing = false;
     this.page = null;
@@ -36,7 +37,7 @@ export class Viewer {
     this.fit(false);
   }
 
-  setBoxes(boxes, selected) { this.boxes = boxes; this.selected = selected; this.request(); }
+  setBoxes(boxes, selected, path = []) { Object.assign(this, { boxes, selected, path }); this.request(); }
 
   refreshColors() {
     const s = getComputedStyle(document.documentElement);
@@ -244,6 +245,13 @@ export class Viewer {
       const [x0, y0] = this.toView(box[0], box[1]), [x1, y1] = this.toView(box[2], box[3]);
       return [x0 - pad, y0 - pad, x1 - x0 + 2 * pad, y1 - y0 + 2 * pad];
     };
+    if (this.path.length) {
+      g.beginPath();
+      for (const [x0, y0, x1, y1] of this.path) { g.moveTo(...this.toView(x0, y0)); g.lineTo(...this.toView(x1, y1)); }
+      g.lineCap = "round"; g.lineWidth = Math.max(5, Math.min(12, 7 * this.scale));
+      g.globalAlpha = 0.35; g.strokeStyle = this.colors.select; g.stroke();
+      g.lineCap = "butt"; g.globalAlpha = 1;
+    }
     const chosen = [];
     for (const b of this.boxes) {
       if (b.id === this.selected) { chosen.push(b); continue; }

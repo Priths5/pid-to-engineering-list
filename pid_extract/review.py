@@ -8,7 +8,6 @@ from __future__ import annotations
 import copy
 import json
 import os
-import re
 import threading
 from pathlib import Path
 
@@ -54,8 +53,7 @@ def _rederive(name: str, row: dict, changed: set[str]) -> None:
             letters = (row["letters"] or "").upper() or None
         new = {"letters": letters, "description": isa.describe(letters), "variable": isa.variable(letters)}
         if "tag" in changed:
-            digits = re.match(r"\d+", number or "")
-            new["loop"] = digits.group(0) if digits else None
+            new["loop"] = isa.loop_number(number)
     elif name == "lines" and "line_number" in changed:
         new = {k: v for k, v in parse_line_number(row["line_number"]).items() if k != "parsed"}
     else:
